@@ -152,6 +152,8 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
               <application
                   android:allowBackup="false"
@@ -197,6 +199,7 @@ jobs:
           import androidx.core.content.ContextCompat
           import android.net.http.SslError
           import android.webkit.CookieManager
+          import android.webkit.GeolocationPermissions
           import android.webkit.SslErrorHandler
           import android.webkit.WebResourceResponse
           import android.webkit.JsResult
@@ -217,6 +220,11 @@ jobs:
               private lateinit var refresh: SwipeRefreshLayout
               private val portalHost: String = Uri.parse(BuildConfig.PORTAL_URL).host ?: ""
 
+              // طلب صلاحية الموقع (GPS) جايي من صفحة البوابة نفسها (navigator.geolocation داخل WebView).
+              // WebView ما بيشتغل فيه الموقع أبداً إلا إذا فعّلناه + أعطيناه صلاحية أندرويد الحقيقية وقت التشغيل.
+              private var pendingGeoOrigin: String? = null
+              private var pendingGeoCallback: GeolocationPermissions.Callback? = null
+
               @SuppressLint("SetJavaScriptEnabled")
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -231,6 +239,7 @@ jobs:
                       mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                       allowFileAccess = false
                       allowContentAccess = false
+                      setGeolocationEnabled(true)
                   }
                   CookieManager.getInstance().setAcceptCookie(true)
 
@@ -289,6 +298,26 @@ jobs:
                               .show()
                           return true
                       }
+
+                      override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+                          val granted = ContextCompat.checkSelfPermission(
+                              this@MainActivity, Manifest.permission.ACCESS_FINE_LOCATION
+                          ) == PackageManager.PERMISSION_GRANTED
+                          if (granted) {
+                              callback.invoke(origin, true, false)
+                          } else {
+                              pendingGeoOrigin = origin
+                              pendingGeoCallback = callback
+                              ActivityCompat.requestPermissions(
+                                  this@MainActivity, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 1002
+                              )
+                          }
+                      }
+
+                      override fun onGeolocationPermissionsHidePrompt() {
+                          pendingGeoOrigin = null
+                          pendingGeoCallback = null
+                      }
                   }
 
                   refresh.setOnChildScrollUpCallback { _, _ -> web.scrollY > 0 }
@@ -303,6 +332,20 @@ jobs:
                   if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(BuildConfig.PORTAL_URL)
 
                   askNotificationPermission()
+              }
+
+              override fun onRequestPermissionsResult(
+                  requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+              ) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (requestCode == 1002) {
+                      val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                      val origin = pendingGeoOrigin
+                      val callback = pendingGeoCallback
+                      pendingGeoOrigin = null
+                      pendingGeoCallback = null
+                      if (origin != null && callback != null) callback.invoke(origin, granted, false)
+                  }
               }
 
               private fun askNotificationPermission() {
