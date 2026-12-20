@@ -449,8 +449,9 @@ jobs:
            */
           class VpnBridge(private val activity: MainActivity, private val webView: WebView) {
 
-              private class SimpleTunnel(override val name: String) : Tunnel {
+              private class SimpleTunnel(private val tunnelName: String) : Tunnel {
                   @Volatile var state: Tunnel.State = Tunnel.State.DOWN
+                  override fun getName(): String = tunnelName
                   override fun onStateChange(newState: Tunnel.State) {
                       state = newState
                   }
@@ -511,10 +512,14 @@ jobs:
                           if (dns.isNotBlank() && dns != "null") ifaceBuilder.parseDnsServers(dns)
 
                           val games = j.getJSONArray("games")
+                          val installedPkgs = mutableListOf<String>()
                           for (i in 0 until games.length()) {
                               val pkg = games.getJSONObject(i).getString("pkg")
-                              if (isInstalled(pkg)) ifaceBuilder.addIncludedApplication(pkg)
+                              if (isInstalled(pkg)) installedPkgs.add(pkg)
                           }
+                          // تقييد per-app: نفس أسلوب parseAddresses/parseDnsServers (لستة مفصولة بفاصلة) — مجرّب هالأسلوب
+                          // ونجح بنفس البناء، بعكس addIncludedApplication المفردة يلي ما كانت موجودة بالمكتبة
+                          if (installedPkgs.isNotEmpty()) ifaceBuilder.parseIncludedApplications(installedPkgs.joinToString(","))
 
                           val peerBuilder = Peer.Builder()
                               .parsePublicKey(j.getString("server_public_key"))
