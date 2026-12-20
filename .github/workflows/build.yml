@@ -81,8 +81,8 @@ jobs:
                   applicationId = "com.datanet.portal"
                   minSdk = 24
                   targetSdk = 36
-                  versionCode = 4
-                  versionName = "1.3"
+                  versionCode = 5
+                  versionName = "1.4"
                   // عنوان البوابة اللي بيفتحها التطبيق. غيّره هون فقط.
                   buildConfigField("String", "PORTAL_URL", "\"https://portal.datnet-pro.com/me\"")
               }
@@ -111,8 +111,11 @@ jobs:
               implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
               implementation(platform("com.google.firebase:firebase-bom:33.5.1"))
               implementation("com.google.firebase:firebase-messaging-ktx")
+              // نفق الألعاب: مكتبة WireGuard الرسمية لأندرويد — بتدير VpnService + تقييد per-app (ألعاب محددة بس)
+              implementation("com.wireguard.android:tunnel:1.0.20230706")
           }
           DNEOF
+          mkdir -p app
           cat > app/google-services.json <<'DNEOF'
           {
             "project_info": {
@@ -180,6 +183,16 @@ jobs:
                           <action android:name="com.google.firebase.MESSAGING_EVENT" />
                       </intent-filter>
                   </service>
+
+                  <!-- خدمة VpnService الجاهزة من مكتبة WireGuard نفسها (نفق الألعاب) -->
+                  <service
+                      android:name="com.wireguard.android.backend.GoBackend$VpnService"
+                      android:exported="false"
+                      android:permission="android.permission.BIND_VPN_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.net.VpnService" />
+                      </intent-filter>
+                  </service>
               </application>
           </manifest>
           DNEOF
@@ -225,6 +238,16 @@ jobs:
               private var pendingGeoOrigin: String? = null
               private var pendingGeoCallback: GeolocationPermissions.Callback? = null
 
+              // نفق الألعاب (WireGuard): جسر JS + طلب صلاحية VpnService النظامية
+              private lateinit var vpnBridge: VpnBridge
+              private val vpnPermissionLauncher = registerForActivityResult(
+                  androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+              ) { result -> vpnBridge.onVpnPermissionResult(result.resultCode == RESULT_OK) }
+
+              fun requestVpnPermission(intent: Intent) {
+                  vpnPermissionLauncher.launch(intent)
+              }
+
               @SuppressLint("SetJavaScriptEnabled")
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -242,6 +265,9 @@ jobs:
                       setGeolocationEnabled(true)
                   }
                   CookieManager.getInstance().setAcceptCookie(true)
+
+                  vpnBridge = VpnBridge(this, web)
+                  web.addJavascriptInterface(vpnBridge, "DataNetVpn")
 
                   web.webViewClient = object : WebViewClient() {
                       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -361,6 +387,7 @@ jobs:
                   }
               }
 
+              /** لو في توكن FCM محفوظ محلياً وما انبعت للسيرفر بعد، منمرره لصفحة البوابة (يلي فيها CSRF وجلسة الدخول) لتسجّله. */
               private fun registerFcmTokenIfNeeded(view: WebView) {
                   val prefs = getSharedPreferences("datanet_prefs", MODE_PRIVATE)
                   val token = prefs.getString("fcm_token", null) ?: return
@@ -400,6 +427,133 @@ jobs:
               }
           }
           DNEOF
+          mkdir -p app/src/main/java/com/datanet/portal
+          cat > app/src/main/java/com/datanet/portal/VpnBridge.kt <<'DNEOF'
+          package com.datanet.portal
+
+          import android.net.VpnService
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebView
+          import com.wireguard.android.backend.GoBackend
+          import com.wireguard.android.backend.Tunnel
+          import com.wireguard.config.Config
+          import com.wireguard.config.Interface
+          import com.wireguard.config.Peer
+          import org.json.JSONObject
+
+          /**
+           * نفق الألعاب: جسر JavaScript بين صفحة البوابة (templates/portal_games.html) وواجهة WireGuard الأصلية
+           * بالتطبيق. صفحة البوابة بتجيب إعدادات النفق الجاهزة (مفتاح، IP، نهاية الراوتر، لستة الألعاب) من
+           * /me/vpn/config، وبتمررها هون كـJSON، وهون منطبّقها فعلياً كنفق WireGuard حقيقي مقيّد بس بالألعاب
+           * المحددة (كل تطبيق تاني عند المشترك بيضل على نته العادي، ما بيلمسه النفق أبداً).
+           */
+          class VpnBridge(private val activity: MainActivity, private val webView: WebView) {
+
+              private class SimpleTunnel(override val name: String) : Tunnel {
+                  @Volatile var state: Tunnel.State = Tunnel.State.DOWN
+                  override fun onStateChange(newState: Tunnel.State) {
+                      state = newState
+                  }
+              }
+
+              private val backend: GoBackend by lazy { GoBackend(activity.applicationContext) }
+              private val tunnel = SimpleTunnel("gametun")
+              private var pendingConfigJson: String? = null
+
+              @JavascriptInterface
+              fun connect(configJson: String) {
+                  activity.runOnUiThread {
+                      val intent = VpnService.prepare(activity)
+                      if (intent != null) {
+                          pendingConfigJson = configJson
+                          activity.requestVpnPermission(intent)
+                      } else {
+                          applyConfig(configJson)
+                      }
+                  }
+              }
+
+              /** تناديها MainActivity من onActivityResult بعد ما المستخدم يوافق (أو يرفض) صلاحية VPN النظامية. */
+              fun onVpnPermissionResult(granted: Boolean) {
+                  val cfg = pendingConfigJson
+                  pendingConfigJson = null
+                  if (granted && cfg != null) applyConfig(cfg)
+                  else notifyJs("error", "لازم توافق على صلاحية VPN لحتى يشتغل نفق الألعاب")
+              }
+
+              @JavascriptInterface
+              fun disconnect() {
+                  notifyJs("connecting", null)
+                  Thread {
+                      try {
+                          backend.setState(tunnel, Tunnel.State.DOWN, null)
+                          notifyJs("disconnected", null)
+                      } catch (e: Exception) {
+                          notifyJs("error", e.message ?: "تعذّر قطع الاتصال")
+                      }
+                  }.start()
+              }
+
+              @JavascriptInterface
+              fun status() {
+                  notifyJs(if (tunnel.state == Tunnel.State.UP) "connected" else "disconnected", null)
+              }
+
+              private fun applyConfig(configJson: String) {
+                  notifyJs("connecting", null)
+                  Thread {
+                      try {
+                          val j = JSONObject(configJson)
+                          val ifaceBuilder = Interface.Builder()
+                              .parsePrivateKey(j.getString("private_key"))
+                              .parseAddresses(j.getString("address"))
+                          val dns = j.optString("dns", "")
+                          if (dns.isNotBlank() && dns != "null") ifaceBuilder.parseDnsServers(dns)
+
+                          val games = j.getJSONArray("games")
+                          for (i in 0 until games.length()) {
+                              val pkg = games.getJSONObject(i).getString("pkg")
+                              if (isInstalled(pkg)) ifaceBuilder.addIncludedApplication(pkg)
+                          }
+
+                          val peerBuilder = Peer.Builder()
+                              .parsePublicKey(j.getString("server_public_key"))
+                              .parseAllowedIPs(j.getString("allowed_ips"))
+                              .parseEndpoint(j.getString("endpoint"))
+                              .setPersistentKeepalive(j.optInt("persistent_keepalive", 25))
+
+                          val config = Config.Builder()
+                              .setInterface(ifaceBuilder.build())
+                              .addPeer(peerBuilder.build())
+                              .build()
+
+                          backend.setState(tunnel, Tunnel.State.UP, config)
+                          notifyJs("connected", null)
+                      } catch (e: Exception) {
+                          notifyJs("error", e.message ?: "تعذّر إنشاء النفق")
+                      }
+                  }.start()
+              }
+
+              private fun isInstalled(pkg: String): Boolean = try {
+                  activity.packageManager.getPackageInfo(pkg, 0)
+                  true
+              } catch (e: Exception) {
+                  false
+              }
+
+              private fun notifyJs(state: String, message: String?) {
+                  activity.runOnUiThread {
+                      val msgLiteral = if (message != null) JSONObject.quote(message) else "null"
+                      webView.evaluateJavascript(
+                          "(function(){ if (window.onDataNetVpnStatus) window.onDataNetVpnStatus(${JSONObject.quote(state)}, $msgLiteral); })();",
+                          null
+                      )
+                  }
+              }
+          }
+          DNEOF
+          mkdir -p app/src/main/java/com/datanet/portal
           cat > app/src/main/java/com/datanet/portal/DataNetMessagingService.kt <<'DNEOF'
           package com.datanet.portal
 
@@ -412,6 +566,10 @@ jobs:
           import com.google.firebase.messaging.FirebaseMessagingService
           import com.google.firebase.messaging.RemoteMessage
 
+          /**
+           * خدمة استقبال إشعارات Firebase (FCM) لتطبيق المشتركين.
+           * تستقبل الرسائل حتى والتطبيق مقفول، وتعرض إشعاراً عادياً بالنظام.
+           */
           class DataNetMessagingService : FirebaseMessagingService() {
 
               companion object {
@@ -420,6 +578,9 @@ jobs:
 
               override fun onNewToken(token: String) {
                   super.onNewToken(token)
+                  // التوكن الجديد لازم ينبعت للسيرفر لربطه بحساب المشترك.
+                  // التسجيل الفعلي (مع اسم المستخدم) بيصير من MainActivity بعد تسجيل الدخول،
+                  // هون منخزنه محلياً بس لإعادة الاستخدام.
                   getSharedPreferences("datanet_prefs", MODE_PRIVATE)
                       .edit()
                       .putString("fcm_token", token)
