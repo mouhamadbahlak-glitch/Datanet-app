@@ -10,6 +10,12 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: عرض محتويات المستودع (تشخيص)
+        run: |
+          echo "=== root ==="
+          ls -la
+          echo "=== find gradle files ==="
+          find . -maxdepth 3 \( -name "settings.gradle*" -o -name "build.gradle*" \)
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
