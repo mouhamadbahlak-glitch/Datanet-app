@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.DataNet" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">#337B8F</item>
+        <item name="colorPrimaryDark">#122028</item>
+        <item name="android:statusBarColor">#122028</item>
+        <item name="android:navigationBarColor">#122028</item>
+    </style>
+</resources>

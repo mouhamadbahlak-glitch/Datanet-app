@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "705172362265",
+    "project_id": "dataradiuss",
+    "storage_bucket": "dataradiuss.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:705172362265:android:98c3babea3be16bfc88688",
+        "android_client_info": {
+          "package_name": "com.datanet.portal"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC1V3xmsZosGAHUZdiVRLtkZ-owezukWvg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
